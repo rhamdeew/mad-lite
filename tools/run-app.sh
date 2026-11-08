@@ -18,9 +18,11 @@ mkdir -p "$app/Contents/MacOS"
 # signature cached for it, and the new launch is killed with "Code Signature Invalid".
 rm -f "$app/Contents/MacOS/MacAutoDiag"
 cp ".build/$config/MacAutoDiag" "$app/Contents/MacOS/MacAutoDiag"
-# SwiftPM resources (calibration definitions): Bundle.module looks for them next to
-# Bundle.main.bundleURL, i.e. in the .app folder itself.
-for b in .build/"$config"/*.bundle; do [ -e "$b" ] && rm -rf "$app/$(basename "$b")" && cp -R "$b" "$app/"; done
+# SwiftPM resources (calibration definitions) go to Contents/Resources, see Bundle.packaged:
+# codesign refuses anything extra in the .app root. The rm clears that old location.
+mkdir -p "$app/Contents/Resources"
+rm -rf "$app"/*.bundle
+for b in .build/"$config"/*.bundle; do [ -e "$b" ] && rm -rf "$app/Contents/Resources/$(basename "$b")" && cp -R "$b" "$app/Contents/Resources/"; done
 # Finder/Dock icon: AppIcon.icns built from the 1024 px PNG.
 icon_src=Sources/MacAutoDiag/Resources/AppIcon.png
 icns="$app/Contents/Resources/AppIcon.icns"
@@ -49,6 +51,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
+# tools/build-dmg.sh only needs the bundle.
+[ "${MAD_BUILD_ONLY:-0}" = 1 ] && exit 0
 # Relative paths in arguments are relative to here, not to the app bundle. Arguments are
 # rebuilt in place so paths with spaces («Documents/MacAutoDiag/Logs/…») stay whole.
 for a in "$@"; do

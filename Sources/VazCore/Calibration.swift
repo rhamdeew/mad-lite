@@ -259,7 +259,8 @@ extension KeyedEncodingContainer {
 public enum DefinitionStore {
     /// Definitions bundled with VazCore.
     public static let bundled: [CalibrationDefinition] = {
-        let urls = Bundle.module.urls(forResourcesWithExtension: "json", subdirectory: "Definitions") ?? []
+        let bundle = Bundle.packaged("MacAutoDiag_VazCore") ?? Bundle.module
+        let urls = bundle.urls(forResourcesWithExtension: "json", subdirectory: "Definitions") ?? []
         // Linux Foundation types the array as NSURL; Apple platforms bridge it to URL.
         return urls.compactMap { try? JSONDecoder().decode(CalibrationDefinition.self, from: Data(contentsOf: $0 as URL)) }
     }()

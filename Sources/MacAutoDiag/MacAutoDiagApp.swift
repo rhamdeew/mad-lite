@@ -81,7 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         // Dock icon for `swift run` too; the .app from tools/run-app.sh also carries AppIcon.icns.
-        if let url = Bundle.module.url(forResource: "AppIcon", withExtension: "png"),
+        if let url = (Bundle.packaged("MacAutoDiag_MacAutoDiag") ?? Bundle.module).url(forResource: "AppIcon", withExtension: "png"),
            let icon = NSImage(contentsOf: url) {
             NSApp.applicationIconImage = icon
         }
