@@ -12,6 +12,8 @@ struct MacAutoDiagApp: App {
     /// Local MCP endpoint for an agent (Диагностика → Доступ для агента); `--agent` turns it on for one run.
     @AppStorage("agentEnabled") private var agentEnabled = false
 
+    init() { DebugLog.shared.write("app", "запуск") }
+
     var body: some Scene {
         WindowGroup(Edition.name) {
             ContentView()

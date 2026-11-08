@@ -28,6 +28,8 @@ final class LoaderLog {
     private(set) var lastFile: URL?
 
     private var handle: FileHandle?
+    private var operationsThisRun = 0
+    private var lastEnd: (time: Date, ok: Bool)?
 
     static var directory: URL { DiagnosticsModel.dataDirectory.appendingPathComponent("Flash", isDirectory: true) }
 
@@ -43,6 +45,11 @@ final class LoaderLog {
         FileManager.default.createFile(atPath: url.path, contents: nil)
         handle = try? FileHandle(forWritingTo: url)
         lastFile = url
+        operationsThisRun += 1
+        if DebugLog.isEnabled {
+            let previous = lastEnd.map { String(format: "%.0f с назад, %@", Date().timeIntervalSince($0.time), $0.ok ? "успешно" : "с ошибкой") } ?? "нет"
+            DebugLog.shared.write("op", "операция №\(operationsThisRun) за запуск, предыдущая: \(previous), файл \(url.lastPathComponent)")
+        }
         event("start", "\(operation) · источник: \(source)")
     }
 
@@ -52,6 +59,7 @@ final class LoaderLog {
         entries.append(entry)
         current = message
         if let done, let total { progress = (done, total) }
+        DebugLog.shared.write(phase, message)
         if let line = try? JSONEncoder.iso.encode(entry) {
             handle?.write(line); handle?.write(Data([0x0A]))
         }
@@ -60,6 +68,7 @@ final class LoaderLog {
     /// Ends the operation.
     func end(ok: Bool, _ message: String) {
         event(ok ? "done" : "error", message)
+        lastEnd = (Date(), ok)
         try? handle?.close()
         handle = nil
         operation = nil

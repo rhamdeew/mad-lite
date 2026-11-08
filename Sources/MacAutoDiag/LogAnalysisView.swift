@@ -29,7 +29,7 @@ struct LogAnalysisView: View {
                 Divider()
                 switch view {
                 case .cells: content(log)
-                case .charts: LogChartsView(log: log)
+                case .charts: LogChartsView(log: log).id("\(model.analysisLogName)#\(log.count)")
                 }
             }
         } else {

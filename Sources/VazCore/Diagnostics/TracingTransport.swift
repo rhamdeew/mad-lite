@@ -24,7 +24,9 @@ public actor TracingTransport: KLineTransport {
     }
 
     private func record(_ d: Direction, _ bytes: [UInt8], _ note: String = "") {
-        events.append(Event(time: ContinuousClock.now - start, direction: d, bytes: bytes, note: note))
+        let event = Event(time: ContinuousClock.now - start, direction: d, bytes: bytes, note: note)
+        events.append(event)
+        if DebugLog.isEnabled { DebugLog.shared.write("line", Self.text(event, limit: .max)) }
         if events.count > 4000 { events.removeFirst(1000) }
     }
 
@@ -70,11 +72,13 @@ public actor TracingTransport: KLineTransport {
 
     /// The last `limit` events as text lines: `+1.234 s → 01 D2 99 …`.
     public func dump(last limit: Int = 40) -> [String] {
-        events.suffix(limit).map { e in
-            let ms = Double(e.time.components.seconds) + Double(e.time.components.attoseconds) / 1e18
-            let hex = e.bytes.prefix(48).map { String(format: "%02X", $0) }.joined(separator: " ")
-            let more = e.bytes.count > 48 ? " … (\(e.bytes.count) Б)" : (e.bytes.isEmpty ? "" : " (\(e.bytes.count) Б)")
-            return String(format: "+%.3f с ", ms) + e.direction.rawValue + " " + hex + more + (e.note.isEmpty ? "" : " " + e.note)
-        }
+        events.suffix(limit).map { Self.text($0, limit: 48) }
+    }
+
+    private static func text(_ e: Event, limit: Int) -> String {
+        let ms = Double(e.time.components.seconds) + Double(e.time.components.attoseconds) / 1e18
+        let hex = e.bytes.prefix(limit).map { String(format: "%02X", $0) }.joined(separator: " ")
+        let more = e.bytes.count > limit ? " … (\(e.bytes.count) Б)" : (e.bytes.isEmpty ? "" : " (\(e.bytes.count) Б)")
+        return String(format: "+%.3f с ", ms) + e.direction.rawValue + " " + hex + more + (e.note.isEmpty ? "" : " " + e.note)
     }
 }

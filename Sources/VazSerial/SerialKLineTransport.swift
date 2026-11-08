@@ -21,6 +21,7 @@ public actor SerialKLineTransport: KLineTransport {
     private static let IOSSIOSPEED: UInt = 0x8008_5402 // _IOW('T', 2, speed_t)
     private static let TIOCSBRK: UInt = 0x2000_747B    // _IO('t', 123)
     private static let TIOCCBRK: UInt = 0x2000_747A    // _IO('t', 122)
+    private static let TIOCMGET: UInt = 0x4004_746A    // _IOR('t', 106, int)
 
     public enum OpenError: Error, LocalizedError {
         case open(String, Int32)
@@ -53,9 +54,22 @@ public actor SerialKLineTransport: KLineTransport {
             throw error
         }
         self.fd = fd
+        if DebugLog.isEnabled { DebugLog.shared.write("port", "открыт \(path), fd \(fd), \(baud) бод, стоп-бит \(stopBits), \(Self.state(fd))") }
     }
 
-    deinit { Darwin.close(fd) }
+    deinit {
+        if DebugLog.isEnabled { DebugLog.shared.write("port", "закрыт \(path), fd \(fd)") }
+        Darwin.close(fd)
+    }
+
+    /// Port settings and modem lines as the driver reports them, for the debug log.
+    private static func state(_ fd: Int32) -> String {
+        var t = termios()
+        guard tcgetattr(fd, &t) == 0 else { return "tcgetattr: \(String(cString: strerror(errno)))" }
+        var lines: Int32 = 0
+        let modem = ioctl(fd, TIOCMGET, &lines) == 0 ? String(format: "%X", lines) : "нет"
+        return "cflag \(String(t.c_cflag, radix: 16)), скорость \(cfgetospeed(&t)), линии \(modem)"
+    }
 
     private static func configure(_ fd: Int32, baud: Int, stopBits: Int) throws {
         var t = termios()

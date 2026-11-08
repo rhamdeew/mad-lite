@@ -164,14 +164,38 @@ public struct BootstrapClient: Sendable {
     public func exchange(_ bytes: [UInt8]) async throws -> UInt8 {
         try await transport.write(bytes)
         if transport.echoesWrites {
-            _ = try await transport.read(count: bytes.count, timeout: timeout)
+            let echo = try await transport.read(count: bytes.count, timeout: timeout)
+            if DebugLog.isEnabled, echo != bytes {
+                DebugLog.shared.write("echo", "эхо не совпало с переданным, первое отличие в байте \(zip(echo, bytes).enumerated().first { $0.element.0 != $0.element.1 }?.offset ?? -1)")
+            }
         }
         return try await transport.read(count: 1, timeout: timeout)[0]
     }
 
+    /// After a packet got no reply: sends 00h one at a time until the loader answers. A loader
+    /// that lost n bytes answers after n more (with an error code, the checksum no longer fits),
+    /// so this tells a lost byte from a loader that is not listening at all. Runs in the loader,
+    /// which can only fill XRAM in this state; the flash is not touched.
+    public func probeLostBytes(limit: Int = 130, wait: Duration = .milliseconds(100)) async -> (sent: Int, reply: UInt8?) {
+        var sent = 0
+        while sent < limit {
+            guard (try? await transport.write([0x00])) != nil else { break }
+            sent += 1
+            if transport.echoesWrites { _ = try? await transport.read(count: 1, timeout: wait) }
+            if let r = try? await transport.read(count: 1, timeout: wait) { return (sent, r[0]) }
+        }
+        return (sent, nil)
+    }
+
     func expectAcknowledge(after bytes: [UInt8], stage: String) async throws {
         let r: UInt8
-        do { r = try await exchange(bytes) } catch KLineError.timeout { throw BootstrapError.noReply(stage: stage) }
+        do { r = try await exchange(bytes) } catch KLineError.timeout {
+            if DebugLog.isEnabled, stage.hasPrefix("блок") {
+                let lost = await probeLostBytes()
+                DebugLog.shared.write("probe", "нет ответа на «\(stage)», пакет \(bytes.count) Б; дослано \(lost.sent) Б, ответ \(lost.reply.map { String(format: "%02X", $0) } ?? "нет")")
+            }
+            throw BootstrapError.noReply(stage: stage)
+        }
         guard r == BootstrapLoader.acknowledge else { throw BootstrapError.noAcknowledge(received: r, stage: stage) }
     }
 
