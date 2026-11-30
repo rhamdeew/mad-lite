@@ -54,6 +54,8 @@ public actor KWPClient {
     public var interRequestDelay: Duration = .milliseconds(100)
     private var lastResponse: ContinuousClock.Instant?
     public private(set) var keyBytes: [UInt8]?
+    /// J5LS extended records the ECU sent but the adapter cut short (`detectExtendedRecord`).
+    public private(set) var truncatedRecords: [UInt8] = []
 
     public init(transport: KLineTransport, interRequestDelay: Duration = .milliseconds(100)) {
         self.transport = transport
@@ -150,6 +152,10 @@ public actor KWPClient {
                 _ = try await request([Service.readDataByLocalIdentifier.rawValue, id])
                 return id
             } catch KWPError.negativeResponse(service: 0x21, code: _) {
+                continue
+            } catch KLineError.truncatedByAdapter {
+                // A cheap ELM327 clone: the session goes on with the short frames.
+                truncatedRecords.append(id)
                 continue
             }
         }

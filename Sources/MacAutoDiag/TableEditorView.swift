@@ -28,8 +28,10 @@ struct TableEditorView: View {
             header
             Divider()
             if table.rows > 1 && show3D {
-                SurfaceView(values: values, rows: table.rows, cols: table.cols,
-                            highlighted: selection.map { ($0.row, $0.col) })
+                SurfaceView(content: SurfaceContent(
+                    values: values, rows: table.rows, cols: table.cols,
+                    highlighted: selection.map { .init(row: $0.row, col: $0.col) }
+                ))
             } else {
                 // The grid scrolls sideways on its own; a curve's chart fits the window,
                 // so a long curve (39 temperature points) is seen whole.

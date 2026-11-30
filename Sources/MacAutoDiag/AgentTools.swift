@@ -33,7 +33,7 @@ import VazSerial
         MCPTool(name: "list_ports", description: "Последовательные порты (KKL-кабель FTDI — /dev/cu.usbserial-…)."),
         MCPTool(name: "check_cable", description: "Проверка KKL-кабеля по эху адаптера (4 байта, ЭБУ их игнорирует): есть ли 12 В на колодке и цела ли линия. Только когда сеанс не идёт.",
                 properties: ["port": ["type": "string", "description": "Путь порта; по умолчанию — единственный /dev/cu.usbserial-…"]]),
-        MCPTool(name: "connect", description: "Подключиться к ЭБУ и начать опрос. source: путь порта кабеля, \"cable\" (единственный usbserial-порт) или \"emulator\" (открытая в приложении прошивка J5.1 64 КБ). Ждёт до 30 с.",
+        MCPTool(name: "connect", description: "Подключиться к ЭБУ и начать опрос. source: путь порта кабеля, \"cable\" (единственный usbserial-порт), \"elm:/dev/cu.<имя>\" (ELM327 по Bluetooth), \"elmtcp:192.168.0.10:35000\" (ELM327 по Wi-Fi) или \"emulator\" (открытая в приложении прошивка J5.1 64 КБ). Ждёт до 30 с.",
                 properties: ["source": ["type": "string"]], required: ["source"]),
         MCPTool(name: "disconnect", description: "Завершить сеанс (останавливает запись лога, возвращает ЭБУ всё, что было под ручным управлением)."),
         MCPTool(name: "read_live", description: "Последний кадр: обороты, ТОЖ, дроссель, УОЗ, впрыск, наполнение, ДК, флаги режимов; у J5LS — давление ДАД, ТВ, напряжения датчиков, откат по детонации; текущие неисправности и аварийные режимы; напряжения на входах ЭБУ (21 03), если блок их отдаёт."),
@@ -96,7 +96,7 @@ import VazSerial
         [
             "state": .string(diag.state.title),
             "connected": .bool(diag.state == .connected),
-            "source": diag.isActive ? .string(diag.usesEmulator ? "эмулятор" : "кабель") : .null,
+            "source": diag.isActive ? .string(diag.usesEmulator ? "эмулятор" : diag.usesELM ? "ELM327" : "кабель") : .null,
             "session": .string(diag.firmwareName),
             "key_bytes": .string(DiagnosticsModel.hex(diag.keyBytes)),
             "j5ls_extended_record": diag.extendedRecord.map { .string(String(format: "21 %02X", $0)) } ?? .null,
@@ -164,6 +164,8 @@ import VazSerial
                 return .failure("Для эмулятора откройте в приложении прошивку Январь 5.1 (64 КБ).")
             }
             diag.connectEmulator(rom: rom, name: app.primary?.softwareID ?? app.primary?.name ?? "")
+        } else if let endpoint = ELMEndpoint(source: source) {
+            diag.connectELM(endpoint)
         } else {
             diag.connectSerial(path: try cablePort(source))
         }

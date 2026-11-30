@@ -25,6 +25,17 @@ import VazCore
         #expect(i.extra.isEmpty)
     }
 
+    /// The whole frame goes in with one call and the firmware reads each channel from it.
+    @Test func setInputsWritesEveryChannel() async throws {
+        let line = EmulatorTransport(rom: Array(try Data(contentsOf: firmwareDir.appendingPathComponent("j5/j5v05l19/J5V05L19.BIN"))))
+        await line.setInputs(adc: [(4, 103), (0, 512), (1, 600), (3, 200)], crankRPM: nil)
+        try await line.boot()
+        let client = KWPClient(transport: line)
+        try await client.connect()
+        let i = try #require(try await client.readInputs())
+        #expect([i.coolantCode, i.mafCode, i.supplyCode, i.throttleCode] == [25, 128, 150, 50])
+    }
+
     /// Р83 (2112-71): byte 5 is the CO potentiometer on pin 44 (A/D channel 2).
     @Test func r83() async throws {
         let c = try await client("j5/j5v07g26/J5V07G26.BIN", adc: [2: 700, 3: 200])

@@ -9,9 +9,11 @@ struct DiagnosticsView: View {
     @Environment(DiagnosticsModel.self) private var diag
     @Environment(AgentServer.self) private var agent
     @AppStorage("showSensorInputs") private var showInputs = true
-    /// "emulator" or a serial port path.
+    /// "emulator", a serial port path or an `ELMEndpoint.source`.
     @AppStorage("diagnosticsSource") private var source = "emulator"
     @State private var ports: [String] = []
+    @State private var elmPorts: [ELMEndpoint] = []
+    @AppStorage("elmWiFiAddress") private var wifiAddress = ELMEndpoint.defaultWiFiAddress
     @State private var showFlashRead = CommandLine.arguments.contains("--flashread") || CommandLine.arguments.contains("--flashread-cable")
     @State private var showFlashWrite = CommandLine.arguments.contains("--flashwrite")
 
@@ -23,6 +25,13 @@ struct DiagnosticsView: View {
                 Label(report.text, systemImage: report.ok ? "checkmark.circle" : "exclamationmark.triangle")
                     .foregroundStyle(report.ok ? .green : .orange)
                     // No .fixedSize here: in this VStack it blanks the whole tab (seen 26.10.2026).
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                Divider()
+            }
+            if let note = diag.adapterNote, diag.isActive {
+                Label(note, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
                 Divider()
@@ -121,20 +130,36 @@ struct DiagnosticsView: View {
             Picker("Источник", selection: $source) {
                 Label("Эмулятор ЭБУ", systemImage: "cpu").tag("emulator")
                 ForEach(ports, id: \.self) { Label($0, systemImage: "cable.connector").tag($0) }
+                ForEach(elmPorts, id: \.source) { Label($0.title, systemImage: "antenna.radiowaves.left.and.right").tag($0.source) }
+                Label(wifi.title, systemImage: "wifi").tag(wifi.source)
             }
             .labelsHidden()
             .fixedSize()
             .disabled(diag.isActive)
-            .help("Эмулятор исполняет открытую прошивку. KKL-кабель FTDI появляется в списке как /dev/cu.usbserial-…")
+            .help("Эмулятор исполняет открытую прошивку. KKL-кабель FTDI появляется в списке как /dev/cu.usbserial-…, адаптер ELM327 — после сопряжения в настройках Bluetooth macOS или по Wi-Fi (только диагностика и логи)")
             .onAppear {
-                ports = SerialKLineTransport.availablePorts()
+                refreshPorts()
                 // `--cablecheck` (development): check the selected port right away.
-                if CommandLine.arguments.contains("--cablecheck"), source != "emulator" { diag.checkCable(path: source) }
+                if CommandLine.arguments.contains("--cablecheck"), source != "emulator", elm == nil { diag.checkCable(path: source) }
             }
-            Button("Обновить порты", systemImage: "arrow.clockwise") { ports = SerialKLineTransport.availablePorts() }
+            Button("Обновить порты", systemImage: "arrow.clockwise") { refreshPorts() }
                 .labelStyle(.iconOnly)
                 .disabled(diag.isActive)
-            if source != "emulator", !diag.isActive {
+            if case .tcp = elm, !diag.isActive {
+                TextField("адрес:порт", text: $wifiAddress)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 170)
+                    .help("Адрес адаптера в его сети Wi-Fi. Обычно 192.168.0.10:35000, у некоторых 192.168.0.74:23.")
+                    .onChange(of: wifiAddress) { old, new in
+                        if source == ELMEndpoint(wifiAddress: old).source { source = ELMEndpoint(wifiAddress: new).source }
+                    }
+            }
+            if let elm, !diag.isActive {
+                Button("Проверить адаптер") { diag.checkAdapter(elm) }
+                    .fixedSize()
+                    .help("Сбрасывает адаптер, показывает его версию и напряжение на колодке. К ЭБУ не обращается.")
+            }
+            if source != "emulator", elm == nil, !diag.isActive {
                 Button("Проверить кабель") { diag.checkCable(path: source) }
                     .fixedSize()
                     .help("Отправляет 4 байта и слушает эхо адаптера: есть ли питание 12 В и в порядке ли линия. ЭБУ эти байты игнорирует.")
@@ -147,7 +172,8 @@ struct DiagnosticsView: View {
                     .keyboardShortcut("d", modifiers: [.command, .shift])
                     .help("⇧⌘D")
             }
-            if !diag.isActive {
+            // The loader needs raw bytes at 9600 8N2 and +12 V on pin 47: a cable only.
+            if !diag.isActive, elm == nil {
                 Button("Прочитать прошивку…", systemImage: "square.and.arrow.down") { showFlashRead = true }
                     .fixedSize()
                     .disabled(source == "emulator" && romForEmulator == nil)
@@ -207,7 +233,7 @@ struct DiagnosticsView: View {
             Label(diag.state.title, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
         case .idle:
             Text(source != "emulator"
-                 ? "Кабель: включите зажигание и нажмите «Подключить»"
+                 ? "\(elm == nil ? "Кабель" : "Адаптер"): включите зажигание и нажмите «Подключить»"
                  : romForEmulator == nil
                  ? "Для эмулятора откройте прошивку Январь 5.1 (64 КБ)"
                  : "Прошивка для эмулятора: \(app.primary?.name ?? "")")
@@ -222,7 +248,19 @@ struct DiagnosticsView: View {
         return Array(fw.data)
     }
 
+    private var elm: ELMEndpoint? { ELMEndpoint(source: source) }
+    private var wifi: ELMEndpoint { ELMEndpoint(wifiAddress: wifiAddress) }
+
+    private func refreshPorts() {
+        ports = SerialKLineTransport.availablePorts()
+        elmPorts = ELMEndpoint.bluetoothPorts()
+    }
+
     private func connect() {
+        if let elm {
+            diag.connectELM(elm)
+            return
+        }
         if source != "emulator" {
             diag.connectSerial(path: source)
             return
@@ -676,6 +714,9 @@ private struct DTCSection: View {
                 Button("Сбросить", role: .destructive) { diag.clearDTCs() }
             } message: {
                 Text("Коды сотрутся из памяти ЭБУ. Это не чинит неисправность: если причина осталась, код появится снова. Перед сбросом их стоит записать — при записи лога они уже сохранены в нём.")
+            }
+            if let error = diag.dtcError {
+                Text(error).foregroundStyle(.red).frame(maxWidth: 640, alignment: .leading)
             }
             if let dtcs = diag.dtcs {
                 if dtcs.isEmpty {

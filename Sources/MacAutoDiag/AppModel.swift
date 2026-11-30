@@ -351,6 +351,17 @@ final class AppModel {
     /// Shown after saving: what happened to the checksum.
     var infoMessage: String?
 
+    /// For `.alert(isPresented:)`: whichever way the alert closes, its message goes too.
+    var errorShown: Bool {
+        get { errorMessage != nil }
+        set { if !newValue { errorMessage = nil } }
+    }
+
+    var infoShown: Bool {
+        get { infoMessage != nil }
+        set { if !newValue { infoMessage = nil } }
+    }
+
     func presentSavePanel() {
         Task { await save() }
     }

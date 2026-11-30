@@ -202,7 +202,8 @@ final class DiagnosticsModel {
 
     private var client: KWPClient?
     private var emulator: EmulatorTransport?
-    private var pollTask: Task<Void, Never>?
+    private(set) var pollTask: Task<Void, Never>?
+    private var shutdown: Task<Void, Never>?
 
     /// The session runs on the emulator (whatever source the picker remembers).
     var usesEmulator: Bool { emulator != nil }
@@ -215,24 +216,75 @@ final class DiagnosticsModel {
     }
 
     /// Opens a fresh link for a reconnect (serial: reopen the port, it may have been unplugged).
-    private var reopen: (() throws -> KWPClient)?
+    private var reopen: (@MainActor () async throws -> KWPClient)?
 
     /// Connects through a KKL adapter on a serial port.
     func connectSerial(path: String) {
+        connectLine(name: path) { KWPClient(transport: try SerialKLineTransport(path: path)) }
+    }
+
+    /// Starts a session on a link `open` brings up; `open` runs again for every reconnect.
+    func connectLine(name: String, open: @escaping @MainActor () async throws -> KWPClient) {
         disconnect()
-        firmwareName = path
+        firmwareName = name
         state = .connecting
+        let pendingShutdown = shutdown
         pollTask = Task {
             do {
-                let open = { KWPClient(transport: try SerialKLineTransport(path: path)) }
+                await pendingShutdown?.value
+                try Task.checkCancellation()
                 reopen = open
-                let client = try open()
+                let client = try await open()
+                try Task.checkCancellation()
                 self.client = client
                 keyBytes = try await client.connect()
                 try await runSession(client: client, line: nil)
             } catch is CancellationError {
-            } catch {
+            } catch where !Task.isCancelled {
                 state = .failed(error.localizedDescription)
+            } catch {
+                // Stopped: `disconnect` has set the state, or a new session owns it by now.
+            }
+        }
+    }
+
+    /// The current ELM327 connection; closed before a reconnect opens a new one.
+    private var elmLine: ELM327Transport?
+    /// The session runs through an ELM327: no loader, the adapter owns the line.
+    var usesELM: Bool { elmLine != nil }
+    /// What the adapter takes away from this session, shown while connected.
+    private(set) var adapterNote: String?
+
+    /// Connects through an ELM327.
+    func connectELM(_ endpoint: ELMEndpoint) {
+        connectELM(name: endpoint.title) { try await endpoint.open() }
+    }
+
+    func connectELM(name: String, open: @escaping @MainActor () async throws -> any ELMLink) {
+        connectLine(name: name) { [weak self] in
+            await self?.elmLine?.close()
+            let line = ELM327Transport(link: try await open())
+            guard !Task.isCancelled else {
+                await line.close()
+                throw CancellationError()
+            }
+            self?.elmLine = line
+            return KWPClient(transport: line)
+        }
+    }
+
+    /// Resets the adapter and reports its version and the socket voltage. The ECU is not touched.
+    func checkAdapter(_ endpoint: ELMEndpoint) {
+        cableReport = nil
+        Task {
+            do {
+                let line = ELM327Transport(link: try await endpoint.open())
+                let probe = try await line.probe()
+                await line.close()
+                let volts = probe.voltage.map { ", напряжение на колодке \($0)" } ?? ""
+                cableReport = (true, "Адаптер отвечает: \(probe.version)\(volts). Включите зажигание и нажмите «Подключить».")
+            } catch {
+                cableReport = (false, "\(error.localizedDescription) \(endpoint.hint)")
             }
         }
     }
@@ -281,33 +333,44 @@ final class DiagnosticsModel {
         let client = KWPClient(transport: line)
         self.client = client
         state = .booting
+        let pendingShutdown = shutdown
         pollTask = Task {
             do {
+                await pendingShutdown?.value
+                try Task.checkCancellation()
                 await applyInputs()
                 try await line.boot()
+                try Task.checkCancellation() // the boot itself cannot be interrupted
                 state = .connecting
                 keyBytes = try await client.connect()
                 try await runSession(client: client, line: line)
             } catch is CancellationError {
-            } catch {
+            } catch where !Task.isCancelled {
                 state = .failed(error.localizedDescription)
+            } catch {
+                // Stopped: `disconnect` has set the state, or a new session owns it by now.
             }
         }
     }
 
+    /// Stops the session; the next one starts after `shutdown` has finished with the link.
     func disconnect() {
-        if !controlled.isEmpty, let client {
-            // Hand manual control back before the line goes quiet: stop polling, then return.
-            let ids = controlled.sorted()
-            let poll = pollTask
-            poll?.cancel()
-            Task {
+        let poll = pollTask
+        poll?.cancel()
+        let ids = controlled.sorted(), session = client, line = elmLine, previous = shutdown
+        if poll != nil || !ids.isEmpty || line != nil {
+            // One order, whatever the link: the poll stops, manual control goes back, the adapter closes.
+            shutdown = Task {
+                _ = await previous?.value
                 _ = await poll?.value
-                try? await client.returnAllControl(ids: ids)
+                if !ids.isEmpty { try? await session?.returnAllControl(ids: ids) }
+                await line?.close()
             }
         }
         controlled = []
         pendingControl = []
+        pendingCodeActions = []
+        dtcError = nil
         controlEnabled = false
         controlSupported = nil
         controlEvents = []
@@ -316,10 +379,11 @@ final class DiagnosticsModel {
         adaptation = nil
         snapshotIdentification = nil
         stopRecording()
-        pollTask?.cancel()
         pollTask = nil
         client = nil
         reopen = nil
+        elmLine = nil
+        adapterNote = nil
         emulator = nil
         live = nil
         lastBase = nil
@@ -342,6 +406,10 @@ final class DiagnosticsModel {
         // Optional by the spec; some firmwares may reject it — not fatal.
         try? await client.startDiagnosticSession()
         extendedRecord = try await client.detectExtendedRecord()
+        if extendedRecord == nil, await !client.truncatedRecords.isEmpty {
+            adapterNote = "Адаптер ELM327 обрезает длинные ответы ЭБУ: расширенный кадр J5LS недоступен, опрос идёт по обычному кадру (без ДАД и части параметров). Нужен адаптер получше или KKL-кабель."
+        }
+        try Task.checkCancellation()
         state = .connected
         await applyInputs() // the crank starts only now, see applyInputs
         try await refreshDTCs()
@@ -359,7 +427,7 @@ final class DiagnosticsModel {
         while !Task.isCancelled {
             do {
                 try await pollLoop(client: client, line: line)
-            } catch let error where Self.isLinkError(error) {
+            } catch let error where Self.isLinkError(error) && !Task.isCancelled {
                 // Loose connector, cranking voltage dip, USB unplugged: keep the log, mark it, retry.
                 log?.mark("обрыв связи: \(error.localizedDescription)")
                 client = try await reconnect(client: client, reason: error.localizedDescription)
@@ -380,7 +448,7 @@ final class DiagnosticsModel {
     /// (no request for ~5 s, P3max). Anything else would not get better by reconnecting.
     static func isLinkError(_ error: Error) -> Bool {
         if case KWPError.negativeResponse(service: 0x21, code: 0x10) = error { return true }
-        return error is KLineError || error is KWPFrameError || error is SerialKLineTransport.OpenError
+        return error is KLineError || error is KWPFrameError || error is SerialKLineTransport.OpenError || error is ELMError
     }
 
     /// Recovery learned on J5V05L19 in the emulator (docs/kwp2000-j5.md, «Обрыв связи»):
@@ -390,21 +458,24 @@ final class DiagnosticsModel {
     private func reconnect(client: KWPClient, reason: String) async throws -> KWPClient {
         var attempt = 0
         while true {
+            try Task.checkCancellation()
             attempt += 1
             state = .reconnecting(attempt: attempt, reason: reason)
             try await idle(ms: attempt == 1 ? 300 : 2000)
             do {
                 if attempt == 1 {
                     try await client.testerPresent()
+                    try Task.checkCancellation()
                     state = .connected
                     return client
                 }
                 try? await client.disconnect()
                 try await idle(ms: 500)
-                let fresh = try reopen?() ?? client
+                let fresh = try await reopen?() ?? client
                 self.client = fresh
                 keyBytes = try await fresh.connect()
                 try? await fresh.startDiagnosticSession()
+                try Task.checkCancellation()
                 state = .connected
                 return fresh
             } catch is CancellationError {
@@ -532,7 +603,7 @@ final class DiagnosticsModel {
         log?.mark(text.isEmpty ? "метка" : text)
     }
 
-    func refreshDTCs() async throws {
+    private func refreshDTCs() async throws {
         guard let client else { return }
         let read = try await client.readDTCs()
         // The log gets a code list only when it changes (the poll re-reads it every few seconds).
@@ -555,22 +626,39 @@ final class DiagnosticsModel {
         }
     }
 
-    func clearDTCs() {
-        guard let client else { return }
-        Task {
-            do {
-                log?.mark("сброс кодов")
-                try await client.clearDTCs()
-                try await refreshDTCs()
-            } catch {
-                state = .failed(error.localizedDescription)
-            }
-        }
+    private enum CodeAction { case read, clear }
+    /// The trouble-code buttons wait here and run in the poll loop: the line carries one
+    /// exchange at a time, and a request of its own would land in the middle of a poll.
+    private var pendingCodeActions: [CodeAction] = []
+    /// Why the ECU refused the last button press; the session goes on.
+    private(set) var dtcError: String?
+
+    func clearDTCs() { queue(.clear) }
+
+    func readDTCs() { queue(.read) }
+
+    private func queue(_ action: CodeAction) {
+        guard state == .connected, !pendingCodeActions.contains(action) else { return }
+        dtcError = nil
+        pendingCodeActions.append(action)
     }
 
-    func readDTCs() {
-        Task {
-            do { try await refreshDTCs() } catch { state = .failed(error.localizedDescription) }
+    private func runPendingCodeActions(client: KWPClient) async throws {
+        let clear = KWPClient.Service.clearDiagnosticInformation.rawValue
+        let read = KWPClient.Service.readDTCByStatus.rawValue
+        while !pendingCodeActions.isEmpty {
+            let action = pendingCodeActions.removeFirst()
+            do {
+                if action == .clear {
+                    log?.mark("сброс кодов")
+                    try await client.clearDTCs()
+                }
+                try await refreshDTCs()
+            } catch KWPError.negativeResponse(service: let service, code: let code) where service == clear || service == read {
+                let text = "ЭБУ отказал: \(KWPError.describe(code: code))"
+                dtcError = text
+                log?.mark("коды неисправностей: \(text)")
+            }
         }
     }
 
@@ -588,6 +676,7 @@ final class DiagnosticsModel {
                 if dropTestCounter % 20 == 0 { throw KLineError.timeout(expected: 1, received: 0) }
             }
             try await runPendingControl(client: client)
+            try await runPendingCodeActions(client: client)
             if snapshotRequested { try await runSnapshot(client: client) }
             if pollPlan.hasExtended != (extendedRecord != nil) { pollPlan = PollPlan(hasExtended: extendedRecord != nil) }
             for request in pollPlan.due(at: .now) {
@@ -647,26 +736,29 @@ final class DiagnosticsModel {
     private func applyInputs() async {
         guard let emulator else { return }
         let i = inputs
-        await emulator.setADC(channel: Sensors.coolantChannel, value: Sensors.coolant(celsius: i.coolant))
-        // Intake air on both possible inputs: pin 44 (1 kΩ pull-up) and pin 51 (4.7 kΩ).
-        await emulator.setADC(channel: Sensors.airTempChannel, value: Sensors.airTemp(celsius: i.airTemp))
-        await emulator.setADC(channel: Sensors.airTempAltChannel, value: Sensors.airTemp(celsius: i.airTemp, pullUp: 4700))
-        await emulator.setADC(channel: Sensors.lambdaChannel, value: Sensors.voltage(i.lambdaVolts))
-        await emulator.setADC(channel: Sensors.heaterCurrentChannel, value: Sensors.heaterCurrentOK)
-        await emulator.setADC(channel: Sensors.throttleChannel, value: Sensors.voltage(i.throttleVolts))
-        await emulator.setADC(channel: Sensors.voltageChannel, value: Sensors.supply(volts: i.supplyVolts))
+        var adc: [(channel: Int, value: UInt16)] = [
+            (Sensors.coolantChannel, Sensors.coolant(celsius: i.coolant)),
+            // Intake air on both possible inputs: pin 44 (1 kΩ pull-up) and pin 51 (4.7 kΩ).
+            (Sensors.airTempChannel, Sensors.airTemp(celsius: i.airTemp)),
+            (Sensors.airTempAltChannel, Sensors.airTemp(celsius: i.airTemp, pullUp: 4700)),
+            (Sensors.lambdaChannel, Sensors.voltage(i.lambdaVolts)),
+            (Sensors.heaterCurrentChannel, Sensors.heaterCurrentOK),
+            (Sensors.throttleChannel, Sensors.voltage(i.throttleVolts)),
+            (Sensors.voltageChannel, Sensors.supply(volts: i.supplyVolts)),
+        ]
         if i.usesMAP {
             // The MAP sensor takes pin 7 or pin 40; with it on pin 40 the MAF input stays empty.
             let mapChannel = wiring?.mapChannel ?? Sensors.mafChannel
-            if mapChannel != Sensors.mafChannel { await emulator.setADC(channel: Sensors.mafChannel, value: 0) }
-            await emulator.setADC(channel: mapChannel, value: Sensors.voltage(i.mapVolts))
+            if mapChannel != Sensors.mafChannel { adc.append((Sensors.mafChannel, 0)) }
+            adc.append((mapChannel, Sensors.voltage(i.mapVolts)))
         } else {
-            await emulator.setADC(channel: Sensors.mafChannel, value: Sensors.voltage(i.mafVolts))
-            await emulator.setADC(channel: Sensors.mapChannel, value: 0)
+            adc.append((Sensors.mafChannel, Sensors.voltage(i.mafVolts)))
+            adc.append((Sensors.mapChannel, 0))
         }
         // Spin the crank only after the session is up: the engine is started after ignition-on,
         // as in tests and docs/emulator.md (cranking from power-on was not checked for every version).
-        await emulator.setCrank(rpm: state == .connected ? i.rpm : nil)
+        // One call for the whole frame: slider ticks start overlapping tasks.
+        await emulator.setInputs(adc: adc, crankRPM: state == .connected ? i.rpm : nil)
     }
 }
 

@@ -140,11 +140,12 @@ struct MessageAlerts: ViewModifier {
     @Environment(AppModel.self) private var model
 
     func body(content: Content) -> some View {
+        @Bindable var model = model
         content
-            .alert("Ошибка", isPresented: .constant(model.errorMessage != nil), presenting: model.errorMessage) { _ in
+            .alert("Ошибка", isPresented: $model.errorShown, presenting: model.errorMessage) { _ in
                 Button("OK") { model.errorMessage = nil }
             } message: { Text($0) }
-            .alert("Готово", isPresented: .constant(model.infoMessage != nil), presenting: model.infoMessage) { _ in
+            .alert("Готово", isPresented: $model.infoShown, presenting: model.infoMessage) { _ in
                 Button("OK") { model.infoMessage = nil }
             } message: { Text($0) }
             .sheet(item: Binding(get: { model.openedSnapshot }, set: { model.openedSnapshot = $0 })) { opened in

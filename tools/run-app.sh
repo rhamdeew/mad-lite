@@ -45,6 +45,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleIdentifier</key><string>$(edition_value bundleID)</string>
   <key>CFBundleName</key><string>$(edition_value name)</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Связь с адаптером ELM327 по Wi-Fi.</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>

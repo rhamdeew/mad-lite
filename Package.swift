@@ -21,6 +21,8 @@ var targets: [Target] = [
 ]
 #if os(macOS)
 products.append(.executable(name: "MacAutoDiag", targets: ["MacAutoDiag"]))
+targets.append(.testTarget(name: "VazSerialTests", dependencies: ["VazSerial", "VazCore"]))
+targets.append(.testTarget(name: "MacAutoDiagTests", dependencies: ["MacAutoDiag", "VazCore"]))
 targets.append(.executableTarget(name: "MacAutoDiag", dependencies: ["VazCore", "VazEmu", "VazSerial"],
                                    resources: [.copy("Resources/AppIcon.png")]))
 #endif

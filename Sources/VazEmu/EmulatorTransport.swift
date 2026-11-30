@@ -69,6 +69,13 @@ public actor EmulatorTransport: KLineTransport {
         board.adcInputs[channel] = value
     }
 
+    /// Sets a whole set of sensor inputs and the crank at once: one actor call, so the ECU
+    /// never runs on half of an update and two updates cannot interleave.
+    public func setInputs(adc: [(channel: Int, value: UInt16)], crankRPM: Double?) {
+        for input in adc { board.adcInputs[input.channel] = input.value }
+        setCrank(rpm: crankRPM)
+    }
+
     public func fastInit() async throws {
         board.portInputs[Self.port3] = 0xFE
         try run(ms: 25)

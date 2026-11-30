@@ -15,7 +15,7 @@ import VazCore
 public actor SerialKLineTransport: KLineTransport {
     public nonisolated let echoesWrites = true
     public let path: String
-    private let fd: Int32
+    private var fd: Int32
 
     // ioctl numbers from <IOKit/serial/ioss.h> and <sys/ttycom.h>; Swift does not import these macros.
     private static let IOSSIOSPEED: UInt = 0x8008_5402 // _IOW('T', 2, speed_t)
@@ -57,9 +57,25 @@ public actor SerialKLineTransport: KLineTransport {
         if DebugLog.isEnabled { DebugLog.shared.write("port", "открыт \(path), fd \(fd), \(baud) бод, стоп-бит \(stopBits), \(Self.state(fd))") }
     }
 
+    /// Takes ownership of an already configured descriptor (also used by POSIX link tests).
+    init(path: String, ownedDescriptor: Int32) {
+        self.path = path
+        self.fd = ownedDescriptor
+    }
+
     deinit {
+        if fd >= 0 {
+            if DebugLog.isEnabled { DebugLog.shared.write("port", "закрыт \(path), fd \(fd)") }
+            Darwin.close(fd)
+        }
+    }
+
+    /// Explicitly releases a Bluetooth port even while its session still retains this object.
+    public func close() {
+        guard fd >= 0 else { return }
         if DebugLog.isEnabled { DebugLog.shared.write("port", "закрыт \(path), fd \(fd)") }
         Darwin.close(fd)
+        fd = -1
     }
 
     /// Port settings and modem lines as the driver reports them, for the debug log.
@@ -84,27 +100,37 @@ public actor SerialKLineTransport: KLineTransport {
             cc[Int(VMIN)] = 0
             cc[Int(VTIME)] = 0
         }
-        cfsetspeed(&t, speed_t(B9600)) // placeholder; the real rate is set below
+        // ELM links use standard 38400 baud. RFCOMM and PTYs may not implement IOSSIOSPEED.
+        let standardELMRate = baud == 38400
+        cfsetspeed(&t, standardELMRate ? speed_t(B38400) : speed_t(B9600))
         guard tcsetattr(fd, TCSANOW, &t) == 0 else { throw OpenError.configure("tcsetattr", errno) }
-        var speed = speed_t(baud)
-        guard ioctl(fd, IOSSIOSPEED, &speed) == 0 else { throw OpenError.configure("IOSSIOSPEED \(baud)", errno) }
+        if !standardELMRate {
+            var speed = speed_t(baud)
+            guard ioctl(fd, IOSSIOSPEED, &speed) == 0 else { throw OpenError.configure("IOSSIOSPEED \(baud)", errno) }
+        }
         tcflush(fd, TCIOFLUSH)
     }
 
     public func fastInit() async throws {
+        guard fd >= 0 else { throw KLineError.notConnected }
         // TIdle before the first init: the line must be idle (high) for > 200 ms… the
         // caller is expected to have waited (e.g. after ignition on); keep a short guard.
         try await Task.sleep(for: .milliseconds(300))
+        guard fd >= 0 else { throw KLineError.notConnected }
         guard ioctl(fd, Self.TIOCSBRK) == 0 else { throw OpenError.configure("break on", errno) }
         try await Task.sleep(for: .milliseconds(25))
+        guard fd >= 0 else { throw KLineError.notConnected }
         guard ioctl(fd, Self.TIOCCBRK) == 0 else { throw OpenError.configure("break off", errno) }
         try await Task.sleep(for: .milliseconds(25))
+        guard fd >= 0 else { throw KLineError.notConnected }
         tcflush(fd, TCIFLUSH) // drop anything the break produced
     }
 
     public func write(_ bytes: [UInt8]) async throws {
         var offset = 0
+        guard fd >= 0 else { throw KLineError.notConnected }
         while offset < bytes.count {
+            guard fd >= 0 else { throw KLineError.notConnected }
             let n = bytes[offset...].withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
             if n < 0 {
                 guard errno == EAGAIN else { throw OpenError.configure("write", errno) }
@@ -120,7 +146,9 @@ public actor SerialKLineTransport: KLineTransport {
         var result: [UInt8] = []
         let deadline = ContinuousClock.now + timeout
         var buffer = [UInt8](repeating: 0, count: 256)
+        guard fd >= 0 else { throw KLineError.notConnected }
         while result.count < count {
+            guard fd >= 0 else { throw KLineError.notConnected }
             let remaining = deadline - ContinuousClock.now
             guard remaining > .zero else {
                 throw KLineError.timeout(expected: count, received: result.count)
@@ -138,6 +166,7 @@ public actor SerialKLineTransport: KLineTransport {
     }
 
     public func flush() async throws {
+        guard fd >= 0 else { throw KLineError.notConnected }
         tcflush(fd, TCIFLUSH)
     }
 
@@ -153,6 +182,7 @@ public actor SerialKLineTransport: KLineTransport {
     /// Sends a few bytes and listens for the adapter's own echo (KKL cables are half-duplex).
     /// No init and no ECU address: the ECU ignores them. Checked without OBD power: no echo.
     public func checkEcho() async throws -> CableCheck {
+        guard fd >= 0 else { throw KLineError.notConnected }
         let probe: [UInt8] = [0x55, 0x00, 0xFF, 0xAA]
         tcflush(fd, TCIOFLUSH)
         try await write(probe)
