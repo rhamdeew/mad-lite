@@ -28,7 +28,11 @@ actor FakeELM: ELMLink {
     private func answer(_ line: String) -> String {
         if line == "ATZ" { return "ELM327 v1.5" }
         if line == "ATFI" { return "BUS INIT: OK" }
-        if line.hasPrefix("AT") { return "OK" }
+        return line.hasPrefix("AT") ? "OK" : Self.ecuAnswer(line)
+    }
+
+    /// The ECU's frame for a hex request, as the adapter prints it.
+    static func ecuAnswer(_ line: String) -> String {
         // `ELM327Transport` adds the expected number of answers as one more digit.
         let digits = Array(line.dropLast())
         let data = stride(from: 0, to: digits.count, by: 2).map { UInt8(String(digits[$0...($0 + 1)]), radix: 16)! }

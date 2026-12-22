@@ -170,6 +170,7 @@ final class FlashReadModel {
 struct FlashReadSheet: View {
     @Environment(AppModel.self) private var app
     @Environment(LoaderLog.self) private var loaderLog
+    @Environment(DiagnosticsModel.self) private var diag
     @Environment(\.dismiss) private var dismiss
     @State private var model = FlashReadModel()
     @State private var accepted = false
@@ -220,6 +221,11 @@ struct FlashReadSheet: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if diag.isActive {
+                Label("Идёт сеанс диагностики, порт занят. Закройте окно и нажмите «Отключить».", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             status
             if model.stage == .done, port != nil {
                 Text("Для следующего чтения: выключите питание блока, нажмите «Начать заново», затем включите.")
@@ -232,7 +238,7 @@ struct FlashReadSheet: View {
                 } else {
                     Button(model.stage == .idle ? "Начать чтение" : "Начать заново") { model.start(port: port, emulatorImage: emulatorImage, log: loaderLog) }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(port != nil && !accepted)
+                        .disabled(port != nil && !accepted || diag.isActive)
                 }
                 Spacer()
                 Button("Закрыть") { model.cancel(); dismiss() }

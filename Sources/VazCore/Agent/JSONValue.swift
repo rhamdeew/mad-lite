@@ -42,13 +42,15 @@ public enum JSONValue: Codable, Equatable, Sendable {
 
     public var stringValue: String? { if case .string(let s) = self { return s }; return nil }
 
+    /// Finite numbers only: the string "nan" parses as a Double, passes min/max and traps in `Int(_:)`.
     public var doubleValue: Double? {
-        switch self {
+        let value: Double? = switch self {
         case .int(let i): Double(i)
         case .number(let d): d
         case .string(let s): Double(s.replacingOccurrences(of: ",", with: "."))
         default: nil
         }
+        return value.flatMap { $0.isFinite ? $0 : nil }
     }
 
     /// A measured value rounded to `digits`; NaN (not in the frame) becomes null.

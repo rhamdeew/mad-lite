@@ -34,6 +34,25 @@ import VazCore
         await link.close()
     }
 
+    /// poll() reports a dead port as ready forever: the read used to spin until its deadline and
+    /// then blame the ECU for not answering.
+    @Test func hangupIsReportedAtOnceAsALostPort() async throws {
+        var pair: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+        _ = fcntl(pair[0], F_SETFL, O_NONBLOCK)
+        var on: Int32 = 1 // sockets only: writing to a gone serial port is an error, not a signal
+        setsockopt(pair[0], SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        let serial = SerialKLineTransport(path: "test", ownedDescriptor: pair[0])
+        Darwin.close(pair[1])
+        await #expect(throws: SerialKLineTransport.OpenError.self) {
+            try await serial.read(count: 1, timeout: .seconds(600))
+        }
+        // The adapter layer keeps the cause instead of «адаптер не ответил».
+        await #expect(throws: SerialKLineTransport.OpenError.self) {
+            try await ELM327Transport(link: serial).probe()
+        }
+    }
+
     @Test func closeReleasesTheDescriptorWhileTheTransportIsRetained() async throws {
         var pair: [Int32] = [-1, -1]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)

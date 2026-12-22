@@ -242,6 +242,7 @@ final class DiagnosticsModel {
             } catch is CancellationError {
             } catch where !Task.isCancelled {
                 state = .failed(error.localizedDescription)
+                releaseLink(after: nil) // a failed session must not hold the port or the adapter
             } catch {
                 // Stopped: `disconnect` has set the state, or a new session owns it by now.
             }
@@ -275,16 +276,34 @@ final class DiagnosticsModel {
 
     /// Resets the adapter and reports its version and the socket voltage. The ECU is not touched.
     func checkAdapter(_ endpoint: ELMEndpoint) {
+        checkAdapter(hint: endpoint.hint) { try await endpoint.open() }
+    }
+
+    /// Wi-Fi adapters take a single client: a check waits for the previous link to close, and
+    /// the next session waits for the check (`disconnect`).
+    private var adapterCheck: Task<Void, Never>?
+
+    func checkAdapter(hint: String, open: @escaping @MainActor () async throws -> any ELMLink) {
         cableReport = nil
-        Task {
+        let previousCheck = adapterCheck, closing = shutdown
+        previousCheck?.cancel()
+        adapterCheck = Task {
+            await previousCheck?.value
+            await closing?.value
+            var opened: ELM327Transport?
             do {
-                let line = ELM327Transport(link: try await endpoint.open())
+                try Task.checkCancellation()
+                let line = ELM327Transport(link: try await open())
+                opened = line
                 let probe = try await line.probe()
                 await line.close()
+                try Task.checkCancellation()
                 let volts = probe.voltage.map { ", напряжение на колодке \($0)" } ?? ""
                 cableReport = (true, "Адаптер отвечает: \(probe.version)\(volts). Включите зажигание и нажмите «Подключить».")
             } catch {
-                cableReport = (false, "\(error.localizedDescription) \(endpoint.hint)")
+                await opened?.close()
+                guard !Task.isCancelled else { return } // a session or another check took over
+                cableReport = (false, "\(error.localizedDescription) \(hint)")
             }
         }
     }
@@ -357,17 +376,7 @@ final class DiagnosticsModel {
     func disconnect() {
         let poll = pollTask
         poll?.cancel()
-        let ids = controlled.sorted(), session = client, line = elmLine, previous = shutdown
-        if poll != nil || !ids.isEmpty || line != nil {
-            // One order, whatever the link: the poll stops, manual control goes back, the adapter closes.
-            shutdown = Task {
-                _ = await previous?.value
-                _ = await poll?.value
-                if !ids.isEmpty { try? await session?.returnAllControl(ids: ids) }
-                await line?.close()
-            }
-        }
-        controlled = []
+        releaseLink(after: poll)
         pendingControl = []
         pendingCodeActions = []
         dtcError = nil
@@ -380,9 +389,7 @@ final class DiagnosticsModel {
         snapshotIdentification = nil
         stopRecording()
         pollTask = nil
-        client = nil
         reopen = nil
-        elmLine = nil
         adapterNote = nil
         emulator = nil
         live = nil
@@ -399,6 +406,31 @@ final class DiagnosticsModel {
         pollPlan = PollPlan(hasExtended: false)
         rom = nil
         state = .idle
+    }
+
+    /// Lets go of the link in one order, whatever it is: the poll stops, manual control goes
+    /// back, the adapter closes. `shutdown` ends when it is free for the next user.
+    private func releaseLink(after poll: Task<Void, Never>?) {
+        let ids = controlled.sorted(), session = client, line = elmLine
+        let previous = shutdown, check = adapterCheck
+        controlled = []
+        client = nil
+        elmLine = nil
+        check?.cancel()
+        guard poll != nil || !ids.isEmpty || line != nil || check != nil else { return }
+        shutdown = Task {
+            await previous?.value
+            await check?.value
+            await poll?.value
+            if !ids.isEmpty, let session {
+                do {
+                    try await session.returnAllControl(ids: ids)
+                } catch {
+                    cableReport = (false, "Ручное управление не вернулось ЭБУ: \(error.localizedDescription). Выключите зажигание.")
+                }
+            }
+            await line?.close()
+        }
     }
 
     /// After startCommunication: diagnostic session, J5LS detection, DTCs, then polling.
@@ -435,9 +467,15 @@ final class DiagnosticsModel {
                 if !controlled.isEmpty {
                     // Whatever the ECU kept through the drop goes back to it before polling resumes.
                     pendingControl = []
-                    try? await client.returnAllControl(ids: controlled.sorted())
-                    controlled = []
-                    record("связь прерывалась — управление возвращено ЭБУ", ok: true)
+                    do {
+                        try await client.returnAllControl(ids: controlled.sorted())
+                        controlled = []
+                        record("связь прерывалась — управление возвращено ЭБУ", ok: true)
+                    } catch {
+                        // Still listed as controlled, so «Вернуть управление» and «Отключить» send it again.
+                        try Task.checkCancellation()
+                        record("связь прерывалась — вернуть управление не удалось: \(error.localizedDescription)", ok: false)
+                    }
                 }
             }
         }

@@ -90,16 +90,29 @@ extension KWPClient {
     }
 
     /// `30 <id> 00` for every identifier; rejections (an id this build lacks) are skipped.
+    /// A link error does not leave the rest under manual control: the identifier is sent again,
+    /// and only three link errors in a row (the ECU is gone) end the pass by throwing.
     /// Returns the identifiers the ECU acknowledged.
     @discardableResult
     public func returnAllControl(ids: [UInt8] = ActuatorCommand.allIDs) async throws -> [UInt8] {
         var acknowledged: [UInt8] = []
+        var linkErrors = 0
         for id in ids {
-            do {
-                try await control(.returnControl(id))
-                acknowledged.append(id)
-            } catch KWPError.negativeResponse(service: 0x30, code: _) {
-                continue
+            while true {
+                do {
+                    try await control(.returnControl(id))
+                    acknowledged.append(id)
+                } catch KWPError.negativeResponse(service: 0x30, code: _) {
+                    // The build lacks this id: nothing to return.
+                } catch let error as CancellationError {
+                    throw error
+                } catch {
+                    linkErrors += 1
+                    if linkErrors >= 3 { throw error }
+                    continue
+                }
+                linkErrors = 0
+                break
             }
         }
         return acknowledged

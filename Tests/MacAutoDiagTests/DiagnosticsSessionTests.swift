@@ -68,6 +68,62 @@ struct DiagnosticsSessionTests {
         #expect(await elm.commands.contains { $0.hasPrefix(returned) })
     }
 
+    /// The poll is stopped mid-request: the adapter drops the next command, and that was the return.
+    @Test func manualControlComesBackWhenThePollIsCutShort() async throws {
+        let elm = BusyELM(latency: .milliseconds(250))
+        let model = DiagnosticsModel()
+        model.connectELM(name: "elm") { elm }
+        try #require(try await eventually { model.state == .connected && model.live != nil })
+        model.controlEnabled = true
+        model.control(.idleRPM(1000))
+        model.control(.output(.fuelPump, on: true))
+        try #require(try await eventually { model.controlled.count == 2 })
+        try #require(try await eventually { await elm.busy })
+        model.disconnect()
+        try #require(try await eventually { await elm.closed })
+        #expect(await elm.lost.isEmpty)
+        #expect(await elm.accepted.suffix(2) == ["3009001", "3042001"])
+        #expect(model.cableReport == nil)
+    }
+
+    /// The session used to end as "failed" with the adapter still connected, so
+    /// «Проверить адаптер» could not reach a Wi-Fi adapter.
+    @Test func failedConnectFreesTheAdapterForTheCheck() async throws {
+        let first = BusyELM(failsInit: true), second = BusyELM()
+        let model = DiagnosticsModel()
+        model.connectELM(name: "elm") { first }
+        try #require(try await eventually { if case .failed = model.state { true } else { false } })
+        var closedWhenOpening = false
+        model.checkAdapter(hint: "") {
+            closedWhenOpening = await first.closed
+            return second
+        }
+        try #require(try await eventually { model.cableReport != nil })
+        #expect(closedWhenOpening)
+        #expect(model.cableReport?.ok == true)
+        #expect(await second.closed)
+    }
+
+    /// The agent must not open the port the loader is writing through.
+    @Test func agentIsRefusedWhileTheLoaderWorks() async throws {
+        let log = LoaderLog(), model = DiagnosticsModel()
+        log.begin("Тест: запись прошивки", source: "тест")
+        defer {
+            log.end(ok: true, "тест")
+            if let file = log.lastFile { try? FileManager.default.removeItem(at: file) }
+        }
+        let tools = AgentTools(app: AppModel(), diag: model, loaderLog: log)
+        for (name, key) in [("connect", "source"), ("check_cable", "port")] {
+            let result = await tools.call(name, [key: "/dev/cu.nonexistent"])
+            #expect(result.isError)
+            #expect(result.content["error"]?.stringValue?.contains("загрузчиком") == true)
+        }
+        #expect(model.state == .idle && model.cableReport == nil)
+        let status = await tools.call("flash_status", ["events": "nan"])
+        #expect(!status.isError)
+        #expect(await !tools.call("flash_status", ["events": 1_000_000_000_000]).isError)
+    }
+
     /// Wi-Fi adapters take a single client: a new session must wait for the old one to let go.
     @Test func newSessionOpensAfterTheOldAdapterHasClosed() async throws {
         let first = FakeELM(), second = FakeELM()

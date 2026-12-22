@@ -67,6 +67,8 @@ public actor ELM327Transport: KLineTransport {
     /// A digit after the request makes the adapter return at the first answer instead of
     /// waiting out its timeout (200 ms per request). Some clones answer `?` to it.
     private var usesResponseCount = true
+    /// A command was sent and its `>` has not been read: the poll was stopped mid-exchange.
+    private var awaitingPrompt = false
 
     public private(set) var version: String?
 
@@ -194,22 +196,49 @@ public actor ELM327Transport: KLineTransport {
     /// Sends one line, returns the answer lines up to the `>` prompt.
     private func command(_ text: String, timeout: Duration = .seconds(2)) async throws -> [String] {
         try Task.checkCancellation()
+        try await interruptUnfinishedCommand()
         try await link.flush()
+        awaitingPrompt = true
         try await link.write(Array((text + "\r").utf8))
-        var answer: [UInt8] = []
-        let deadline = ContinuousClock.now + timeout
-        while answer.last != UInt8(ascii: ">") {
-            let left = deadline - ContinuousClock.now
-            guard left > .zero, let byte = try? await link.read(count: 1, timeout: left) else {
-                throw ELMError.noPrompt(command: text)
-            }
-            answer += byte
-            try Task.checkCancellation()
+        let answer: [UInt8]
+        do {
+            answer = try await readToPrompt(timeout: timeout)
+        } catch KLineError.timeout {
+            throw ELMError.noPrompt(command: text)
         }
         return String(decoding: answer.dropLast().filter { $0 != 0 }, as: UTF8.self)
             .split(whereSeparator: { $0 == "\r" || $0 == "\n" })
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty && Self.compact($0) != Self.compact(text) } // echo
+    }
+
+    /// A character sent while the adapter works stops that work and is discarded together with
+    /// whatever follows it before the prompt (data sheet, "Communicating with the ELM327"), so the
+    /// next command would be lost. A space does the stopping and is ignored by an idle adapter;
+    /// a bare CR would repeat the last command.
+    private func interruptUnfinishedCommand() async throws {
+        guard awaitingPrompt else { return }
+        try await link.write([UInt8(ascii: " ")])
+        do {
+            _ = try await readToPrompt(timeout: .seconds(1))
+        } catch KLineError.timeout {
+            // The prompt itself was lost on the way: go on, the command gets its own timeout.
+            awaitingPrompt = false
+        }
+    }
+
+    /// Everything up to and including `>`. Link errors and cancellation pass through as they are.
+    private func readToPrompt(timeout: Duration) async throws -> [UInt8] {
+        var answer: [UInt8] = []
+        let deadline = ContinuousClock.now + timeout
+        while answer.last != UInt8(ascii: ">") {
+            let left = deadline - ContinuousClock.now
+            guard left > .zero else { throw KLineError.timeout(expected: 1, received: 0) }
+            answer += try await link.read(count: 1, timeout: left)
+            if answer.last == UInt8(ascii: ">") { awaitingPrompt = false }
+            try Task.checkCancellation()
+        }
+        return answer
     }
 
     private static func compact(_ line: String) -> String {

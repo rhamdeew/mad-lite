@@ -134,3 +134,14 @@ import Testing
         #expect(throws: HTTPRequest.ParseError.self) { try HTTPRequest.parse(Data("garbage\r\n\r\n".utf8)) }
     }
 }
+
+@Suite struct JSONNumberTests {
+    @Test(arguments: ["nan", "inf", "-inf", "1e999"]) func nonFiniteTextIsNotANumber(text: String) {
+        #expect(JSONValue.string(text).doubleValue == nil)
+    }
+
+    @Test func numbersAndNumericTextAreRead() {
+        #expect(JSONValue.string("2,5").doubleValue == 2.5)
+        #expect(JSONValue.int(3).doubleValue == 3)
+    }
+}

@@ -54,12 +54,18 @@ public actor TracingTransport: KLineTransport {
         var got: [UInt8] = []
         while got.count < count {
             let left = deadline - ContinuousClock.now
-            guard left > .zero, let b = try? await inner.read(count: 1, timeout: left) else {
+            do {
+                guard left > .zero else { throw KLineError.timeout(expected: 1, received: 0) }
+                got += try await inner.read(count: 1, timeout: left)
+            } catch KLineError.timeout {
                 if !got.isEmpty { record(.rx, got) }
                 record(.timeout, [], "ждали \(count), пришло \(got.count)")
                 throw KLineError.timeout(expected: count, received: got.count)
+            } catch {
+                // An unplugged cable or «Остановить» is not a silent ECU: keep the cause.
+                if !got.isEmpty { record(.rx, got) }
+                throw error
             }
-            got += b
         }
         record(.rx, got)
         return got

@@ -151,6 +151,7 @@ final class FlashWriteModel {
 struct FlashWriteSheet: View {
     @Environment(AppModel.self) private var app
     @Environment(LoaderLog.self) private var loaderLog
+    @Environment(DiagnosticsModel.self) private var diag
     @Environment(\.dismiss) private var dismiss
     @State private var model = FlashWriteModel()
     @State private var confirmFlash = false
@@ -168,7 +169,7 @@ struct FlashWriteSheet: View {
     }
 
     /// The emulator has nothing to lose.
-    private var mayStart: Bool { accepted || port == nil }
+    private var mayStart: Bool { (accepted || port == nil) && !diag.isActive }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -210,6 +211,11 @@ struct FlashWriteSheet: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
 
+            if diag.isActive {
+                Label("Идёт сеанс диагностики, порт занят. Закройте окно и нажмите «Отключить».", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             status
             HStack {
                 if model.isRunning { Button("Остановить") { model.cancel() } }

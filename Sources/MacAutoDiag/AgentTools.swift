@@ -78,7 +78,7 @@ import VazSerial
             case "stop_log":
                 diag.stopRecording()
                 return .ok(["recording": false, "folder": .string(diag.lastLogFolder?.path ?? "")])
-            case "flash_status": return flashStatus(Int(a["events"]?.doubleValue ?? 20))
+            case "flash_status": return flashStatus(Int(min(max(a["events"]?.doubleValue ?? 20, 1), 100)))
         case "mark":
                 guard diag.log != nil else { return .failure("Лог не пишется: сначала start_log.") }
                 diag.mark("агент: " + (a["text"]?.stringValue ?? ""))
@@ -113,7 +113,7 @@ import VazSerial
     /// Loader progress for live monitoring: the user runs read/write/EEPROM from the window,
     /// the agent watches and advises. Read-only — the agent cannot start or write anything.
     private func flashStatus(_ count: Int) -> MCPToolResult {
-        let events = loaderLog.recent(min(max(count, 1), 100)).map { e -> JSONValue in
+        let events = loaderLog.recent(count).map { e -> JSONValue in
             var o: [String: JSONValue] = [
                 "time": .string(Self.iso8601.string(from: e.time)),
                 "phase": .string(e.phase),
@@ -147,7 +147,14 @@ import VazSerial
         return ports[0]
     }
 
+    /// The loader owns the port from sync to verify: a second open changes its baud rate and
+    /// puts foreign bytes into the data being written.
+    private var loaderBusy: MCPToolResult? {
+        loaderLog.operation.map { .failure("Идёт работа с загрузчиком («\($0)»): порт занят, подключаться и проверять кабель нельзя. Следите через flash_status.") }
+    }
+
     private func checkCable(_ port: String?) async throws -> MCPToolResult {
+        if let loaderBusy { return loaderBusy }
         guard !diag.isActive else { return .failure("Идёт сеанс: проверка кабеля — только без подключения.") }
         diag.checkCable(path: try cablePort(port))
         guard await wait(seconds: 5, until: { self.diag.cableReport != nil }), let r = diag.cableReport else {
@@ -157,6 +164,7 @@ import VazSerial
     }
 
     private func connect(_ source: String) async throws -> MCPToolResult {
+        if let loaderBusy { return loaderBusy }
         guard !diag.isActive else { return .ok(["state": .string(diag.state.title), "note": "Уже подключено."]) }
         app.mode = .diagnostics
         if source == "emulator" {

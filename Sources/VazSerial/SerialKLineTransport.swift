@@ -26,11 +26,14 @@ public actor SerialKLineTransport: KLineTransport {
     public enum OpenError: Error, LocalizedError {
         case open(String, Int32)
         case configure(String, Int32)
+        /// The device behind an open port went away: cable unplugged, Bluetooth link lost.
+        case disconnected(String)
 
         public var errorDescription: String? {
             switch self {
             case .open(let path, let e): "Не удалось открыть \(path): \(String(cString: strerror(e)))"
             case .configure(let what, let e): "Не удалось настроить порт (\(what)): \(String(cString: strerror(e)))"
+            case .disconnected(let path): "Порт \(path) отключился: кабель вынут или адаптер потерял связь"
             }
         }
     }
@@ -158,7 +161,16 @@ public actor SerialKLineTransport: KLineTransport {
             if poll(&p, 1, max(ms, 1)) > 0 {
                 let want = min(buffer.count, count - result.count)
                 let n = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, want) }
-                if n > 0 { result += buffer[0..<n] }
+                let failure = errno
+                if n > 0 {
+                    result += buffer[0..<n]
+                } else if n < 0, failure != EAGAIN, failure != EINTR {
+                    throw OpenError.disconnected(path)
+                } else if n == 0 {
+                    // poll() reports a dead port as ready every time: without this the loop spins.
+                    if p.revents & Int16(POLLHUP | POLLERR | POLLNVAL) != 0 { throw OpenError.disconnected(path) }
+                    try await Task.sleep(for: .milliseconds(1))
+                }
             }
             try Task.checkCancellation()
         }
